@@ -33,22 +33,34 @@ class InventoryCacheRepository:
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
-        self._init_schema()
+        try:
+            self._init_schema()
+        except Exception:
+            self._conn.close()
+            raise
 
     def _init_schema(self) -> None:
-        with self._lock:
+        with self._lock, self._conn:
             cursor = self._conn.cursor()
             if self._db_path != ":memory:":
                 cursor.execute("PRAGMA journal_mode=WAL;")
                 cursor.execute("PRAGMA synchronous=NORMAL;")
+            cursor.execute("BEGIN IMMEDIATE")
+            columns = cursor.execute("PRAGMA table_info(inventory_cache)").fetchall()
+            if columns and not any(column["name"] == "app_id" for column in columns):
+                # Старые записи не содержат режима оценки. Сохраняем их отдельно.
+                cursor.execute("ALTER TABLE inventory_cache RENAME TO inventory_cache_legacy")
+                cursor.execute("DROP INDEX IF EXISTS idx_inventory_checked_at")
             cursor.execute(
                 """
                 CREATE TABLE IF NOT EXISTS inventory_cache (
-                    steam_id64 TEXT PRIMARY KEY,
+                    steam_id64 TEXT NOT NULL,
+                    app_id INTEGER NOT NULL,
                     total_value_usd REAL NOT NULL,
                     currency TEXT NOT NULL DEFAULT 'usd',
                     is_private INTEGER NOT NULL DEFAULT 0,
-                    checked_at REAL NOT NULL
+                    checked_at REAL NOT NULL,
+                    PRIMARY KEY (steam_id64, app_id, currency)
                 )
                 """
             )
@@ -58,13 +70,24 @@ class InventoryCacheRepository:
                 ON inventory_cache (checked_at)
                 """
             )
-            self._conn.commit()
+
+    @staticmethod
+    def _scope(app_id: int | None) -> int:
+        # SQLite допускает несколько NULL в составном ключе. 0 означает все игры.
+        if app_id is None:
+            return 0
+        if app_id <= 0:
+            raise ValueError("app_id должен быть положительным")
+        return app_id
 
     def get_valid(
         self,
         steam_id64: str,
         ttl_seconds: int,
         now: float | None = None,
+        *,
+        app_id: int | None = DOTA_APP_ID,
+        currency: str = "usd",
     ) -> InventoryValuation | None:
         current_ts = time.time() if now is None else now
         with self._lock:
@@ -72,9 +95,9 @@ class InventoryCacheRepository:
                 """
                 SELECT steam_id64, total_value_usd, currency, is_private, checked_at
                 FROM inventory_cache
-                WHERE steam_id64 = ?
+                WHERE steam_id64 = ? AND app_id = ? AND currency = ?
                 """,
-                (steam_id64,),
+                (steam_id64, self._scope(app_id), currency.lower()),
             ).fetchone()
 
         if row is None:
@@ -93,29 +116,31 @@ class InventoryCacheRepository:
             from_cache=True,
         )
 
-    def upsert(self, valuation: InventoryValuation) -> None:
+    def upsert(
+        self, valuation: InventoryValuation, *, app_id: int | None = DOTA_APP_ID
+    ) -> None:
         checked_at = valuation.checked_at or time.time()
-        with self._lock:
+        with self._lock, self._conn:
             self._conn.execute(
                 """
                 INSERT INTO inventory_cache (
-                    steam_id64, total_value_usd, currency, is_private, checked_at
-                ) VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(steam_id64) DO UPDATE SET
+                    steam_id64, app_id, total_value_usd, currency, is_private, checked_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(steam_id64, app_id, currency) DO UPDATE SET
                     total_value_usd = excluded.total_value_usd,
-                    currency = excluded.currency,
                     is_private = excluded.is_private,
                     checked_at = excluded.checked_at
+                WHERE excluded.checked_at >= inventory_cache.checked_at
                 """,
                 (
                     valuation.steam_id64,
+                    self._scope(app_id),
                     float(valuation.total_value_usd),
-                    valuation.currency,
+                    valuation.currency.lower(),
                     1 if valuation.is_private else 0,
                     checked_at,
                 ),
             )
-            self._conn.commit()
 
     def count_entries(self) -> int:
         with self._lock:
@@ -147,6 +172,10 @@ class ConfigStorage:
     def __init__(self, config_path: str | Path = "data/config.json") -> None:
         self._config_path = Path(config_path)
         self.last_load_error: str | None = None
+
+    @property
+    def data_directory(self) -> Path:
+        return self._config_path.parent
 
     @staticmethod
     def _parse_tokens_env(raw: str) -> list[str]:

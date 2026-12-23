@@ -8,6 +8,8 @@ import requests
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPixmap
 
+from dota_scanner.steam_processing import SteamProcessing
+from dota_scanner.accounts import AccountPool
 from dota_scanner.logger import ScannerLogger
 from dota_scanner.models import (
     AppConfig,
@@ -105,6 +107,7 @@ class ScanCoordinator(QObject):
     log_received = Signal(str, str)
     keys_received = Signal(list)
     running_changed = Signal(bool)
+    state_changed = Signal(object)
 
     def __init__(
         self,
@@ -116,6 +119,8 @@ class ScanCoordinator(QObject):
         super().__init__(parent)
         self.config_storage = config_storage or ConfigStorage()
         self.config = self.config_storage.load()
+        self.account_pool = AccountPool(self.config_storage.data_directory)
+        self.steam_processing = SteamProcessing(self.account_pool)
         self.cache_repo = cache_repo or InventoryCacheRepository()
         self.file_logger = ScannerLogger(log_path=log_path)
         self.avatar_loader = AvatarLoader(self, on_log=self.log_event)
@@ -130,7 +135,8 @@ class ScanCoordinator(QObject):
             on_stats=lambda stats: self.stats_received.emit(stats),
             on_log=self.log_event,
             on_keys=lambda snapshots: self.keys_received.emit(snapshots),
-            on_state_changed=lambda running: self.running_changed.emit(running),
+            on_state_changed=self.running_changed.emit,
+            on_transition=self.state_changed.emit,
         )
 
     def log_event(self, level: str, message: str) -> None:
@@ -151,18 +157,11 @@ class ScanCoordinator(QObject):
         self.engine.start(self.config)
 
     def stop(self) -> None:
-        self.engine.stop()
+        self.engine.stop(timeout=0)
 
     def save_config(self, config: AppConfig) -> None:
         self.config = config
         self.config_storage.save(config)
-        self.engine.update_runtime_options(
-            min_value_usd=config.min_value_usd,
-            only_ranked=config.only_ranked,
-            require_open_opponent=config.require_open_opponent,
-            dota_only_inventory=config.dota_only_inventory,
-            strategy=config.opponent_strategy,
-        )
         self.engine.sync_config_when_stopped(config)
 
     def update_threshold(self, min_value_usd: float) -> None:
@@ -190,6 +189,8 @@ class ScanCoordinator(QObject):
 
     def shutdown(self) -> None:
         self.engine.close()
+        self.steam_processing.shutdown()
+        self.account_pool.close()
         self.avatar_loader.shutdown()
         self.cache_repo.close()
         self.file_logger.close()

@@ -191,4 +191,18 @@ QScrollBar::handle:vertical {
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
     height: 0;
 }
+
+QTabWidget::pane { border: none; background: #0F1115; }
+QTabBar::tab {
+    background: #171A21; color: #A8B5C9; padding: 12px 26px;
+    border-bottom: 3px solid transparent; font-weight: bold;
+}
+QTabBar::tab:selected { color: white; border-bottom-color: #3B82F6; }
+QTabBar::tab:hover { background: #232C3C; }
+QListWidget, QTextBrowser {
+    background: #151A23; color: #E6EDF3; border: 1px solid #293345;
+    border-radius: 8px; padding: 10px; font-size: 14px;
+}
+QListWidget::item { padding: 14px; border-radius: 6px; }
+QListWidget::item:selected { background: #234879; color: white; }
 """

@@ -153,6 +153,7 @@ class MatchHit:
     opponent: MatchPlayer | None = None
     opponent_profile: SteamProfileSummary | None = None
     found_at: float = 0.0
+    app_id: int | None = DOTA_APP_ID
 
 
 @dataclass(frozen=True)
@@ -191,3 +192,7 @@ class AppConfig:
     lolz_cooldown_seconds: float = DEFAULT_LOLZ_COOLDOWN_SEC
     lolz_workers_per_key: int = DEFAULT_LOLZ_WORKERS_PER_KEY
     app_id: int = DOTA_APP_ID
+
+    @property
+    def inventory_app_id(self) -> int | None:
+        return self.app_id if self.dota_only_inventory else None

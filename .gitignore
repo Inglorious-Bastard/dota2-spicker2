@@ -7,3 +7,5 @@ coverage/
 .env*
 !.env.example
 __pycache__
+/data/
+*.[mM][aA][fF][iI][lL][eE]

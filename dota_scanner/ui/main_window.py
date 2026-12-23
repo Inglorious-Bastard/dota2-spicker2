@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, QUrl
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QStatusBar,
     QTableView,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -29,8 +30,11 @@ from dota_scanner.models import (
     OpponentStrategyType,
     ScannerStats,
 )
+from dota_scanner.pipeline import ScanState
+from dota_scanner.ui.accounts_tab import AccountsTab
 from dota_scanner.ui.coordinator import ScanCoordinator
 from dota_scanner.ui.key_manager_dialog import KeyManagerDialog
+from dota_scanner.ui.demo_chats import DemoChats
 from dota_scanner.ui.styles import DARK_STYLESHEET
 from dota_scanner.ui.table_model import HitsTableModel
 
@@ -40,6 +44,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self, coordinator: ScanCoordinator | None = None) -> None:
         super().__init__()
+        self._close_pending = False
         self.coordinator = coordinator or ScanCoordinator(parent=self)
         self.setWindowTitle("Dota 2 Inventory Scanner · Steam + Lolz Pool")
         self.resize(1280, 780)
@@ -58,8 +63,10 @@ class MainWindow(QMainWindow):
         self._update_stats(self.coordinator.current_stats())
 
     def _build_ui(self) -> None:
-        central = QWidget(self)
-        self.setCentralWidget(central)
+        self.tabs = QTabWidget()
+        self.setCentralWidget(self.tabs)
+        central = QWidget()
+        self.tabs.addTab(central, "Сканер")
         main_layout = QVBoxLayout(central)
         main_layout.setContentsMargins(14, 14, 14, 10)
         main_layout.setSpacing(10)
@@ -211,6 +218,14 @@ class MainWindow(QMainWindow):
             else:
                 status_bar.addPermanentWidget(lbl)
 
+        self.demo = DemoChats(self.tabs, self.coordinator.config_storage.data_directory)
+        steam_status = self.coordinator.steam_processing.status_changed
+        steam_status.connect(self.demo.steam_pending.update_status)
+        steam_status.connect(self.demo.steam_accepted.update_status)
+        self.accounts_tab = AccountsTab(self.coordinator.account_pool, self.coordinator.steam_processing)
+        self.tabs.addTab(self.accounts_tab, "Аккаунты")
+        self.tabs.currentChanged.connect(lambda index: status_bar.setVisible(index == 0))
+
     def _connect_signals(self) -> None:
         self.threshold_spin.valueChanged.connect(self._on_threshold_changed)
         self.strategy_combo.currentIndexChanged.connect(self._on_strategy_changed)
@@ -234,13 +249,14 @@ class MainWindow(QMainWindow):
         self.coordinator.stats_received.connect(self._update_stats)
         self.coordinator.log_received.connect(self._append_log)
         self.coordinator.keys_received.connect(self._on_keys_updated)
-        self.coordinator.running_changed.connect(self._on_running_changed)
+        self.coordinator.state_changed.connect(self._on_state_changed)
         self.coordinator.avatar_loader.avatar_ready.connect(
             self.table_model.refresh_avatar
         )
 
     def _sync_ui_from_config(self) -> None:
         cfg = self.coordinator.config
+        self.table_model.set_inventory_scope(cfg.inventory_app_id)
         self.threshold_spin.blockSignals(True)
         self.threshold_spin.setValue(cfg.min_value_usd)
         self.threshold_spin.blockSignals(False)
@@ -306,17 +322,19 @@ class MainWindow(QMainWindow):
             self.coordinator.log_exception("Ошибка запуска сканера", exc)
             QMessageBox.warning(self, "Не удалось запустить сканер", str(exc))
 
-    def _on_running_changed(self, running: bool) -> None:
-        if running:
-            self.start_stop_btn.setText("Стоп")
-            self.start_stop_btn.setObjectName("DangerButton")
-            self.status_state_lbl.setText("Статус: Сканирует")
-        else:
-            self.start_stop_btn.setText("Старт")
-            self.start_stop_btn.setObjectName("PrimaryButton")
-            self.status_state_lbl.setText("Статус: Остановлен")
+    def _on_state_changed(self, state: ScanState) -> None:
+        if state != self.coordinator.engine.state:
+            return
+        self.status_state_lbl.setText(f"Статус: {state.value}")
+        self.start_stop_btn.setEnabled(
+            state not in (ScanState.STOPPING, ScanState.CLOSED) and not self._close_pending
+        )
+        self.start_stop_btn.setText("Стоп" if state.active else "Старт")
+        self.start_stop_btn.setObjectName("DangerButton" if state.active else "PrimaryButton")
         self.start_stop_btn.style().unpolish(self.start_stop_btn)
         self.start_stop_btn.style().polish(self.start_stop_btn)
+        if self._close_pending and not state.active:
+            QTimer.singleShot(0, self.close)
 
     def _on_hit_received(self, hit: MatchHit) -> None:
         self.table_model.add_hit(hit)
@@ -412,5 +430,12 @@ class MainWindow(QMainWindow):
         menu.exec(self.hits_table.viewport().mapToGlobal(pos))
 
     def closeEvent(self, event) -> None:
+        if self.coordinator.is_running:
+            self._close_pending = True
+            event.ignore()
+            self.coordinator.stop()
+            return
+        self._close_pending = False
+        self.demo.shutdown()
         self.coordinator.shutdown()
         super().closeEvent(event)

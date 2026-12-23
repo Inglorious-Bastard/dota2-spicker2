@@ -6,7 +6,7 @@ from typing import Any
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PySide6.QtGui import QColor, QFont
 
-from dota_scanner.constants import get_hero_name
+from dota_scanner.constants import DOTA_APP_ID, get_hero_name
 from dota_scanner.models import MatchHit
 from dota_scanner.ui.coordinator import AvatarLoader
 
@@ -36,6 +36,7 @@ class HitsTableModel(QAbstractTableModel):
         self._avatar_loader = avatar_loader
         self._min_value_usd = float(min_value_usd)
         self._require_open_opponent = bool(require_open_opponent)
+        self._app_id: int | None = DOTA_APP_ID
         self._all_hits: list[MatchHit] = []
         self._visible_hits: list[MatchHit] = []
         self._mono_font = QFont("Consolas", 10)
@@ -68,6 +69,8 @@ class HitsTableModel(QAbstractTableModel):
         return None
 
     def _matches_filter(self, hit: MatchHit) -> bool:
+        if hit.app_id != self._app_id:
+            return False
         if hit.valuation.total_value_usd < self._min_value_usd:
             return False
         if self._require_open_opponent and hit.opponent is None:
@@ -80,6 +83,11 @@ class HitsTableModel(QAbstractTableModel):
             self.beginInsertRows(QModelIndex(), 0, 0)
             self._visible_hits.insert(0, hit)
             self.endInsertRows()
+
+    def set_inventory_scope(self, app_id: int | None) -> None:
+        if app_id != self._app_id:
+            self._app_id = app_id
+            self._rebuild_visible()
 
     def set_min_threshold(self, min_value_usd: float) -> None:
         self._min_value_usd = float(min_value_usd)
